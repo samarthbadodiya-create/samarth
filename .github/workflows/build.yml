@@ -1,0 +1,91 @@
+name: Build Sky Fury
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: src
+        run: |
+          Z=$(ls *.zip 2>/dev/null | head -1)
+          if [ -z "$Z" ]; then echo "Waiting for the ZIP"; exit 0; fi
+          unzip -q "$Z" -d /tmp/x
+          mv "$(dirname "$(find /tmp/x -name settings.gradle | head -1)")" "$RUNNER_TEMP/app"
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+      - if: steps.src.outputs.ok
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - if: steps.src.outputs.ok
+        run: |
+          cd "$RUNNER_TEMP/app"
+          bash ./gradlew --no-daemon --stacktrace assembleDebug bundleRelease
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/SkyFury_test_ads.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/out/SkyFury_unsigned.aab"
+      - if: steps.src.outputs.ok
+        run: |
+          gh release create "v${{ github.run_number }}" out/SkyFury_test_ads.apk --title "Sky Fury test build ${{ github.run_number }}" --notes "Android test build with Google test ads."
+      - if: steps.src.outputs.ok
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkyFury-app
+          path: out
+      - if: steps.src.outputs.ok
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          pip install websocket-client
+          mkdir -p shots
+          cat > pv.py <<'PY'
+          import subprocess as S, time, json, urllib.request, websocket
+          def sh(c): return S.run(c, shell=True, capture_output=True, text=True).stdout
+          def shot(n): sh('adb exec-out screencap -p > shots/%s.png' % n); print('shot', n, flush=True)
+          P = 'com.sbwebstudio.skyfury'
+          print(S.run('adb install -r out/SkyFury_test_ads.apk', shell=True, capture_output=True, text=True))
+          sh('adb logcat -c'); sh('adb shell am start -n %s/.MainActivity' % P)
+          time.sleep(75); shot('1_start')
+          def js(code):
+              pid = sh('adb shell pidof ' + P).strip()
+              sh('adb forward tcp:9222 localabstract:webview_devtools_remote_' + pid)
+              t = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=20))
+              u = [x for x in t if 'skyfury' in x['url']][0]['webSocketDebuggerUrl']
+              w = websocket.create_connection(u, timeout=40, suppress_origin=True)
+              w.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': code, 'returnByValue': True}}))
+              while True:
+                  m = json.loads(w.recv())
+                  if m.get('id') == 1: w.close(); print(code, '=>', m.get('result', {}).get('result'), flush=True); return
+          for name, code, wait in [
+              ('', 'navigator.userAgent', 0),
+              ('2_menu', '[SF.state, SkyAds.rewardedReady(), innerWidth, innerHeight]+""', 1),
+              ('3_jet', 'SF.setGfx(0); SF.deploy("Jet"); SF.state', 12),
+              ('4_dead', 'SF.me && (SF.me.hp = 0, SF.sim.damage && SF.sim.damage(SF.me, 99999)); SF.state', 15),
+              ('5_rewarded_ad', '[SF.state, SkyAds.rewardedReady(), SkyAds.showRewarded()]+""', 15)]:
+              try: js(code)
+              except Exception as e: print('ERR', code, repr(e), flush=True)
+              time.sleep(wait)
+              if name: shot(name)
+          print(sh('adb logcat -d | grep -iE "AndroidRuntime|FATAL|Ads |chromium" | tail -60'))
+          PY
+      - if: steps.src.outputs.ok
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: python3 pv.py
+      - if: steps.src.outputs.ok
+        run: gh release upload "v${{ github.run_number }}" shots/*.png || true
