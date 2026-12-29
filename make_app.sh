@@ -5,7 +5,9 @@ mkdir -p app_src && cd app_src
 M=app/src/main
 J=$M/java/com/sbwebstudio/skyfury
 mkdir -p $J $M/assets $M/res/values $M/res/drawable $M/res/mipmap-anydpi $M/res/mipmap-anydpi-v26
-cp ../SkyFury_Laptop.html $M/assets/index.html
+# The app is always played by touch, so the touch buttons are always on
+sed -e 's/@media(pointer:coarse){/@media all{/' -e 's/matchMedia("(pointer:coarse)").matches/true/' ../SkyFury_Laptop.html > $M/assets/index.html
+! grep -q 'pointer:coarse' $M/assets/index.html
 cat > settings.gradle <<'EOF'
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
 dependencyResolutionManagement {
