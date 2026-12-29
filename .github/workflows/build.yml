@@ -56,33 +56,41 @@ jobs:
           mkdir -p shots
           cat > pv.py <<'PY'
           import subprocess as S, time, json, urllib.request, websocket
+          L = open('shots/log.txt', 'w')
+          def say(*a): print(*a, flush=True); print(*a, file=L, flush=True)
           def sh(c): return S.run(c, shell=True, capture_output=True, text=True).stdout
-          def shot(n): sh('adb exec-out screencap -p > shots/%s.png' % n); print('shot', n, flush=True)
+          def shot(n): sh('adb exec-out screencap -p > shots/%s.png' % n); say('shot', n, sh('adb shell dumpsys activity activities | grep -m1 ResumedActivity').strip())
           P = 'com.sbwebstudio.skyfury'
-          print(S.run('adb install -r out/SkyFury_test_ads.apk', shell=True, capture_output=True, text=True))
+          sh('adb shell settings put secure immersive_mode_confirmations confirmed')
+          say(sh('adb install -r out/SkyFury_test_ads.apk'))
           sh('adb logcat -c'); sh('adb shell am start -n %s/.MainActivity' % P)
-          time.sleep(75); shot('1_start')
           def js(code):
-              pid = sh('adb shell pidof ' + P).strip()
-              sh('adb forward tcp:9222 localabstract:webview_devtools_remote_' + pid)
-              t = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=20))
-              u = [x for x in t if 'skyfury' in x['url']][0]['webSocketDebuggerUrl']
-              w = websocket.create_connection(u, timeout=40, suppress_origin=True)
-              w.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': code, 'returnByValue': True}}))
-              while True:
-                  m = json.loads(w.recv())
-                  if m.get('id') == 1: w.close(); print(code, '=>', m.get('result', {}).get('result'), flush=True); return
-          for name, code, wait in [
-              ('', 'navigator.userAgent', 0),
-              ('2_menu', '[SF.state, SkyAds.rewardedReady(), innerWidth, innerHeight]+""', 1),
-              ('3_jet', 'SF.setGfx(0); SF.deploy("Jet"); SF.state', 12),
-              ('4_dead', 'SF.me && (SF.me.hp = 0, SF.sim.damage && SF.sim.damage(SF.me, 99999)); SF.state', 15),
-              ('5_rewarded_ad', '[SF.state, SkyAds.rewardedReady(), SkyAds.showRewarded()]+""', 15)]:
-              try: js(code)
-              except Exception as e: print('ERR', code, repr(e), flush=True)
-              time.sleep(wait)
-              if name: shot(name)
-          print(sh('adb logcat -d | grep -iE "AndroidRuntime|FATAL|Ads |chromium" | tail -60'))
+              try:
+                  pid = sh('adb shell pidof ' + P).split()[0]
+                  sh('adb forward tcp:9222 localabstract:webview_devtools_remote_' + pid)
+                  t = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=30))
+                  u = [x for x in t if 'skyfury' in x['url']][0]['webSocketDebuggerUrl']
+                  w = websocket.create_connection(u, timeout=60, suppress_origin=True)
+                  w.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': code, 'returnByValue': True}}))
+                  while True:
+                      m = json.loads(w.recv())
+                      if m.get('id') == 1: w.close(); v = m.get('result', {}).get('result', {}).get('value'); say(code, '=>', v); return v
+              except Exception as e: say('ERR', code, repr(e))
+          def until(code, n):
+              for i in range(n):
+                  if js(code): return True
+                  time.sleep(8)
+          until('!!(window.SF && SF.state === "menu")', 20)
+          js('SF.setGfx(0); 1'); time.sleep(20); shot('1_menu')
+          say('rewarded ad loaded:', until('SkyAds.rewardedReady()', 22))
+          js('SF.deploy("Jet"); SF.state'); time.sleep(20); shot('2_jet')
+          js('SF.me && (SF.sim.damage ? SF.sim.damage(SF.me, 99999) : (SF.me.hp = 0)); SF.state')
+          until('document.querySelectorAll("#pb button").length > 0 && SF.state === "dead"', 8); time.sleep(12); shot('3_dead')
+          js('[...document.querySelectorAll("#pb button")].map(b => b.textContent).join(" / ")')
+          js('[...document.querySelectorAll("#pb button")].find(b => /ad/.test(b.textContent) && /watch/.test(b.textContent)).click(); 1')
+          time.sleep(25); shot('4_rewarded_ad')
+          time.sleep(20); shot('5_rewarded_ad_end')
+          say(sh('adb logcat -d | grep -E "AndroidRuntime|FATAL| Ads |skyfury" | tail -50'))
           PY
       - if: steps.src.outputs.ok
         continue-on-error: true
@@ -95,4 +103,4 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: python3 pv.py
       - if: steps.src.outputs.ok
-        run: gh release upload "v${{ github.run_number }}" shots/*.png || true
+        run: gh release upload "v${{ github.run_number }}" shots/* || true
