@@ -15,10 +15,13 @@ jobs:
       - uses: actions/checkout@v4
       - id: src
         run: |
+          H=$(ls *.html 2>/dev/null | head -1)
           Z=$(ls *.zip 2>/dev/null | head -1)
-          if [ -z "$Z" ]; then echo "Waiting for the ZIP"; exit 0; fi
-          unzip -q "$Z" -d /tmp/x
-          mv "$(dirname "$(find /tmp/x -name settings.gradle | head -1)")" "$RUNNER_TEMP/app"
+          if [ -z "$H" ] && [ -n "$Z" ]; then unzip -q "$Z" -d x; cp "$(find x -name index.html | head -1)" SkyFury_Laptop.html; H=SkyFury_Laptop.html; fi
+          if [ -z "$H" ]; then echo "Waiting for the game file"; exit 0; fi
+          [ "$H" = SkyFury_Laptop.html ] || cp "$H" SkyFury_Laptop.html
+          bash make_app.sh
+          mv app_src "$RUNNER_TEMP/app"
           echo "ok=1" >> "$GITHUB_OUTPUT"
       - if: steps.src.outputs.ok
         uses: actions/setup-java@v4
@@ -26,9 +29,13 @@ jobs:
           distribution: temurin
           java-version: 17
       - if: steps.src.outputs.ok
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+      - if: steps.src.outputs.ok
         run: |
           cd "$RUNNER_TEMP/app"
-          bash ./gradlew --no-daemon --stacktrace assembleDebug bundleRelease
+          gradle --no-daemon --stacktrace assembleDebug bundleRelease
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/SkyFury_test_ads.apk"
           cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/out/SkyFury_unsigned.aab"
