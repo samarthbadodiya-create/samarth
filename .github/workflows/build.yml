@@ -35,13 +35,14 @@ jobs:
       - if: steps.src.outputs.ok
         run: |
           cd "$RUNNER_TEMP/app"
-          gradle --no-daemon --stacktrace assembleDebug bundleRelease
+          gradle --no-daemon --stacktrace assembleDebug assembleRelease bundleRelease
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/SkyFury_test_ads.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$GITHUB_WORKSPACE/out/SkyFury_release_unsigned.apk"
           cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/out/SkyFury_unsigned.aab"
       - if: steps.src.outputs.ok
         run: |
-          gh release create "v${{ github.run_number }}" out/SkyFury_test_ads.apk --title "Sky Fury test build ${{ github.run_number }}" --notes "Android test build with Google test ads."
+          gh release create "v${{ github.run_number }}" out/SkyFury_test_ads.apk out/SkyFury_release_unsigned.apk --title "Sky Fury test build ${{ github.run_number }}" --notes "Android test build with Google test ads."
       - if: steps.src.outputs.ok
         uses: actions/upload-artifact@v4
         with:
